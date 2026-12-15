@@ -1,0 +1,20 @@
+# Audio mentah & hasil resampling (berukuran GB, tidak di-upload ke GitHub)
+Validation/
+Tahap1/subset_orthoptera_wav/
+Tahap2/dataset_resampled/
+Tahap3/dataset_resampled/
+*.wav
+*.mp3
+*.flac
+*.ogg
+
+# Dataset anotasi mentah InsectSet459 (unduh langsung dari sumber InsectSet459)
+Tahap1/InsectSet459_Train_Val_Test_Annotation.csv
+
+# Folder kosong / artefak sementara
+Tahap5/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.DS_Store
+Thumbs.db
