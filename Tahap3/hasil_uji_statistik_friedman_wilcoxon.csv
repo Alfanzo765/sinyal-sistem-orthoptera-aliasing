@@ -1,0 +1,3 @@
+uji;kategori;statistik;p_value;signifikan
+Friedman;Antar 4 tingkat fs (with_aa);12.84;0.00499571;True
+Friedman;Antar 4 tingkat fs (no_aa);14.04;0.00285121;True
