@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tahap 1 - InsectSet459: seleksi 5 spesies Orthoptera, ekstraksi subset, audit fs.
+"""Tahap 1 - InsectSet459: seleksi 5 spesies Orthoptera, ekstraksi subset, audit fs >= 48 kHz.
 """
 import shutil
 from pathlib import Path
@@ -13,9 +13,9 @@ VAL_DIR = BASE.parent / "Validation"  # folder audio Validation (sudah diekstrak
 OUT_DIR = BASE / "subset_orthoptera_wav"
 SUBSET_CSV = BASE / "subset_5_spesies_orthoptera_val.csv"
 LOG_CSV = BASE / "log_fs_semua_subset.csv"
-FINAL_CSV = BASE / "subset_5_spesies_fs_min96k.csv"
+FINAL_CSV = BASE / "subset_5_spesies_fs_min48k.csv"
 N_SPECIES = 5
-FS_MIN = 96_000
+FS_MIN = 48_000
 
 
 def select_species(csv_path: Path):
@@ -98,7 +98,7 @@ def main():
     print(final["species_name"].value_counts().reindex(summary["species_name"], fill_value=0).to_string())
     print("\n=== Ringkasan ===")
     print(f"Total subset: {len(subset)} | terekstrak: {len(ok)} | "
-          f"terbaca header: {len(fs_df)} | lolos >= 96 kHz: {len(final)}")
+          f"terbaca header: {len(fs_df)} | lolos >= {FS_MIN // 1000} kHz: {len(final)}")
     for name, why in fail1 + fail2:
         print(f"  GAGAL {name}: {why}")
 
