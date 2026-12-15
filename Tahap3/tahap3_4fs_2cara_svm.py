@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""Tahap 3 - Pipeline Ringkas (Baseline Seragam 48 kHz):
-Resampling 4 fs (48k, 22.05k, 16k, 8k) x 2 cara + 15 Fitur + SVM 5-Fold + Statistik.
+"""Tahap 3 - Pipeline Ringkas: Resampling 4 fs x 2 cara + Fitur + SVM 5-Fold + Statistik.
 
-Seluruh 125 rekaman Orthoptera (fs >= 48 kHz) diseragamkan terlebih dahulu ke baseline 48 kHz
-(Nyquist 24 kHz) menggunakan LPF anti-aliasing Butterworth orde-8 + resample_poly, kemudian
-disegmentasi menjadi klip seragam 2,0 detik dan diuji pada 4 tingkat fs x 2 metode.
+Menjawab: "Berapa frekuensi sampling (fs) minimum agar ciri suara belalang tetap utuh?"
+untuk menyimpan klip ke dataset_resampled/ (PCM_16) atau --reuse-wav jika sudah ada.
 """
 
 from __future__ import annotations
@@ -36,24 +34,21 @@ OUT_SVM_CSV = BASE_DIR / "hasil_svm_4fs_2cara.csv"
 OUT_STATS_CSV = BASE_DIR / "hasil_uji_statistik_friedman_wilcoxon.csv"
 OUT_PLOT_PNG = BASE_DIR / "kurva_f1_vs_fs.png"
 
-FS_MIN = 48_000
-FS_BASE = 48_000
-CLIP_SEC, MAX_CLIPS = 2.0, 15
-FS_TARGETS = [22_050, 16_000, 8_000]
-FS_LEVELS = ["48000", "22050", "16000", "8000"]
+FS_MIN, CLIP_SEC, MAX_CLIPS = 96_000, 2.0, 15
+FS_TARGETS = [48_000, 22_050, 16_000]
+FS_LEVELS = ["orig", "48000", "22050", "16000"]
 METHODS = ["with_aa", "no_aa"]
 BUTTER_ORDER, CUTOFF_FRAC = 8, 0.9
-WELCH_WIN_SEC, LOW_GRID = 0.020, np.linspace(0.0, 4_000.0, 81)  # Pita bersama 0-4 kHz (df = 50 Hz)
+WELCH_WIN_SEC, LOW_GRID = 0.020, np.linspace(0.0, 8_000.0, 161)
 ENV_FS, ENV_LPF_ORDER, ENV_LPF_HZ, CHIRP_MIN, CHIRP_MAX = 1_000, 4, 50.0, 1.0, 40.0
 N_FOLDS, SEED, ALPHA = 5, 42, 0.05
 
-# 5 pita frekuensi selaras dengan batas Nyquist 4 kHz, 8 kHz, 11,025 kHz, dan 24 kHz
 BANDS = (
-    ("0_2k", 0.0, 2_000.0, True),
-    ("2_4k", 2_000.0, 4_000.0, False),
+    ("0_4k", 0.0, 4_000.0, True),
     ("4_8k", 4_000.0, 8_000.0, False),
     ("8_11k", 8_000.0, 11_025.0, False),
     ("11_24k", 11_025.0, 24_000.0, False),
+    ("gt24k", 24_000.0, np.inf, False),
 )
 SVM_FEATURES = [
     "total_energy",
@@ -65,10 +60,10 @@ SVM_FEATURES = [
 
 def resolve_inputs() -> tuple[Path, Path]:
     dirs = [BASE_DIR, BASE_DIR / "Tahap1", BASE_DIR.parent / "Tahap1"]
-    csv_p = next((d / "subset_5_spesies_fs_min48k.csv" for d in dirs if (d / "subset_5_spesies_fs_min48k.csv").is_file()), None)
+    csv_p = next((d / "subset_5_spesies_fs_min96k.csv" for d in dirs if (d / "subset_5_spesies_fs_min96k.csv").is_file()), None)
     wav_d = next((d / "subset_orthoptera_wav" for d in dirs if (d / "subset_orthoptera_wav").is_dir()), None)
     if not csv_p or not wav_d:
-        raise FileNotFoundError(f"Input Tahap 1 (subset_5_spesies_fs_min48k.csv) tidak ditemukan pada {[str(d) for d in dirs]}")
+        raise FileNotFoundError(f"Input Tahap 1 tidak ditemukan pada {[str(d) for d in dirs]}")
     return csv_p, wav_d
 
 
@@ -93,8 +88,6 @@ def segment_clips(y: np.ndarray, fs: int) -> list[tuple[int, float, np.ndarray]]
 
 
 def resample_with_aa(y: np.ndarray, fs_orig: int, fs_target: int) -> np.ndarray:
-    if fs_orig == fs_target:
-        return np.asarray(y, dtype=np.float64)
     sos = signal.butter(BUTTER_ORDER, CUTOFF_FRAC * fs_target / 2.0, btype="low", fs=fs_orig, output="sos")
     g = math.gcd(fs_orig, fs_target)
     return signal.resample_poly(signal.sosfiltfilt(sos, y), fs_target // g, fs_orig // g).astype(np.float64, copy=False)
@@ -103,13 +96,6 @@ def resample_with_aa(y: np.ndarray, fs_orig: int, fs_target: int) -> np.ndarray:
 def resample_no_aa(y: np.ndarray, fs_orig: int, fs_target: int) -> np.ndarray:
     idx = np.round(np.arange(0, len(y), fs_orig / fs_target)).astype(np.int64)
     return y[idx[idx < len(y)]].astype(np.float64, copy=False)
-
-
-def standardize_to_base(y: np.ndarray, fs_raw: int) -> np.ndarray:
-    """Seragamkan seluruh rekaman (fs_raw >= 48 kHz) ke baseline 48 kHz."""
-    if fs_raw < FS_MIN:
-        raise ValueError(f"fs_raw={fs_raw} < {FS_MIN}")
-    return resample_with_aa(y, fs_raw, FS_BASE) if fs_raw > FS_BASE else np.asarray(y, dtype=np.float64)
 
 
 def extract_chirp_rate(x: np.ndarray, fs: int) -> tuple[float, float]:
@@ -176,60 +162,66 @@ def run_feature_pipeline(df_meta: pd.DataFrame, wav_dir: Path, save_wav: bool, r
         OUT_AUDIO_ROOT.mkdir(parents=True, exist_ok=True)
     records, t0 = [], time.time()
     mode = "reuse WAV" if reuse_wav else ("resample + simpan PCM_16" if save_wav else "in-memory (hemat storage)")
-    print(f"\n[TAHAP 1-3] Standardisasi 48 kHz + Segmentasi 2s + Resampling (4 fs x 2 cara) [{mode}]")
+    print(f"\n[TAHAP 1-3] Segmentasi + Resampling (4 fs x 2 cara) + Ekstraksi Fitur [{mode}]")
 
     resamplers = (("with_aa", resample_with_aa), ("no_aa", resample_no_aa))
-    base_lbl = str(FS_BASE)
-
     for idx, row in enumerate(df_meta.itertuples(index=False), start=1):
         fname, sp, fs_csv = str(row.file_name).strip(), str(row.species_name).strip(), int(row.fs_hz)
         src = wav_dir / fname
         info = sf.info(str(src))
-        fs_raw = int(info.samplerate)
-        if fs_raw != fs_csv or fs_raw < FS_MIN:
-            raise ValueError(f"{fname}: fs={fs_raw} tidak valid (CSV={fs_csv})")
+        fs_orig = int(info.samplerate)
+        if fs_orig != fs_csv or fs_orig < FS_MIN:
+            raise ValueError(f"{fname}: fs={fs_orig} tidak valid (CSV={fs_csv})")
 
         stem = Path(fname).stem
-        y_raw, _ = sf.read(str(src), dtype="float64", always_2d=False)
-        y_mono = np.mean(y_raw, axis=1) if y_raw.ndim > 1 else y_raw
-        y_base = standardize_to_base(y_mono, fs_raw)
-        clip_iter = segment_clips(y_base, FS_BASE)
+        starts = clip_starts(info.frames, fs_orig)
+        can_reuse = reuse_wav and all(
+            (OUT_AUDIO_ROOT / d / f"{stem}_clip{k:02d}.wav").is_file()
+            for k in range(len(starts))
+            for d in ["orig", *(f"{ft}_{m}" for ft in FS_TARGETS for m in METHODS)]
+        )
+        if can_reuse:
+            clip_iter = [(k, s / fs_orig, None) for k, s in enumerate(starts)]
+        else:
+            y, _ = sf.read(str(src), dtype="float64", always_2d=False)
+            clip_iter = segment_clips(np.mean(y, axis=1) if y.ndim > 1 else y, fs_orig)
 
-        for c_idx, start_s, c_base in clip_iter:
+        for c_idx, start_s, c_orig in clip_iter:
             cid = f"{stem}_clip{c_idx:02d}"
-            if save_wav:
-                p_base = OUT_AUDIO_ROOT / f"{FS_BASE}_base" / f"{cid}.wav"
-                p_base.parent.mkdir(parents=True, exist_ok=True)
-                sf.write(str(p_base), np.clip(c_base, -1.0, 1.0), FS_BASE, subtype="PCM_16")
+            p_orig = OUT_AUDIO_ROOT / "orig" / f"{cid}.wav"
+            if c_orig is None:
+                c_orig, _ = sf.read(str(p_orig), dtype="float64", always_2d=False)
+            elif save_wav:
+                p_orig.parent.mkdir(parents=True, exist_ok=True)
+                sf.write(str(p_orig), np.clip(c_orig, -1.0, 1.0), fs_orig, subtype="PCM_16")
 
-            meta = {
-                "clip_id": cid, "file_name": fname, "species_name": sp,
-                "clip_index": c_idx, "clip_start_sec": round(start_s, 4),
-                "fs_raw_hz": fs_raw, "fs_orig_hz": FS_BASE,
-            }
-            rec0, psd0 = extract_record(c_base, FS_BASE, base_lbl, "with_aa", meta)
+            meta = {"clip_id": cid, "file_name": fname, "species_name": sp,
+                    "clip_index": c_idx, "clip_start_sec": round(start_s, 4), "fs_orig_hz": fs_orig}
+            rec0, psd0 = extract_record(c_orig, fs_orig, "orig", "with_aa", meta)
             e0 = float(rec0["total_energy"])
             records.extend((rec0, {**rec0, "cara": "no_aa"}))
 
             for fs_t in FS_TARGETS:
                 for cara, fn in resamplers:
-                    x = fn(c_base, FS_BASE, fs_t)
-                    if save_wav:
-                        p_out = OUT_AUDIO_ROOT / f"{fs_t}_{cara}" / f"{cid}.wav"
-                        p_out.parent.mkdir(parents=True, exist_ok=True)
-                        sf.write(str(p_out), np.clip(x, -1.0, 1.0), fs_t, subtype="PCM_16")
+                    p_out = OUT_AUDIO_ROOT / f"{fs_t}_{cara}" / f"{cid}.wav"
+                    if can_reuse:
+                        x, _ = sf.read(str(p_out), dtype="float64", always_2d=False)
+                    else:
+                        x = fn(c_orig, fs_orig, fs_t)
+                        if save_wav:
+                            p_out.parent.mkdir(parents=True, exist_ok=True)
+                            sf.write(str(p_out), np.clip(x, -1.0, 1.0), fs_t, subtype="PCM_16")
                     rec, _ = extract_record(x, fs_t, str(fs_t), cara, meta, e0, psd0)
                     records.append(rec)
 
-        if idx % 15 == 0 or idx == len(df_meta):
-            print(f"  [{idx:03d}/{len(df_meta)}] {fname:<46s} | raw={fs_raw//1000:3d}k->48k | klip={len(clip_iter):2d} | {time.time()-t0:5.1f}s", flush=True)
+        print(f"  [{idx:02d}/{len(df_meta)}] {fname:<46s} | fs={fs_orig//1000:3d} kHz | klip={len(starts):2d} | {time.time()-t0:5.1f}s", flush=True)
 
     df_feat = pd.DataFrame(records)
     df_feat.to_csv(OUT_FEATURES_CSV, sep=";", index=False, float_format="%.6g")
 
-    base_df = df_feat[(df_feat["fs_label"] == base_lbl) & (df_feat["cara"] == "with_aa")]
-    print(f"\n--- Distribusi Klip Seragam (2.0 detik @ 48 kHz, Total = {len(base_df)} klip) per Spesies ---")
-    print(base_df.groupby("species_name").agg(n_file=("file_name", "nunique"), n_klip=("clip_id", "size")).to_string())
+    orig_df = df_feat[(df_feat["fs_label"] == "orig") & (df_feat["cara"] == "with_aa")]
+    print("\n--- Distribusi Klip Seragam (2.0 detik) per Spesies ---")
+    print(orig_df.groupby("species_name").agg(n_file=("file_name", "nunique"), n_klip=("clip_id", "size")).to_string())
 
     df_energy = (
         df_feat.groupby(["fs_label", "cara"], as_index=False)
@@ -238,10 +230,8 @@ def run_feature_pipeline(df_meta: pd.DataFrame, wav_dir: Path, save_wav: bool, r
             mean_total_energy=("total_energy", "mean"),
             mean_energy_loss_pct=("energy_loss_pct", "mean"),
             std_energy_loss_pct=("energy_loss_pct", "std"),
-            median_energy_loss_pct=("energy_loss_pct", "median"),
             mean_low_band_error_pct=("low_band_error_pct", "mean"),
             std_low_band_error_pct=("low_band_error_pct", "std"),
-            median_low_band_error_pct=("low_band_error_pct", "median"),
             **{f"mean_rel_{k}": (f"energy_rel_{k}", "mean") for k, *_ in BANDS},
             mean_centroid_hz=("spectral_centroid_hz", "mean"),
             mean_bandwidth_hz=("spectral_bandwidth_hz", "mean"),
@@ -255,8 +245,8 @@ def run_feature_pipeline(df_meta: pd.DataFrame, wav_dir: Path, save_wav: bool, r
         .sort_values(["_f", "_c"]).drop(columns=["_f", "_c"]).reset_index(drop=True)
     )
     df_energy.to_csv(OUT_ENERGY_CSV, sep=";", index=False, float_format="%.6g")
-    print("\n--- Ringkasan Energi Hilang & Error Spektral (Pita Bersama 0-4 kHz) vs fs ---")
-    cols = ["fs_label", "cara", "mean_energy_loss_pct", "mean_low_band_error_pct", "median_low_band_error_pct", "mean_centroid_hz", "mean_chirp_rate_hz"]
+    print("\n--- Ringkasan Energi Hilang & Error Spektral (0-8 kHz) vs fs ---")
+    cols = ["fs_label", "cara", "mean_energy_loss_pct", "mean_low_band_error_pct", "mean_rel_gt24k", "mean_centroid_hz", "mean_chirp_rate_hz"]
     print(df_energy[cols].to_string(index=False, float_format=lambda v: f"{v:.3f}"))
     return df_feat
 
@@ -298,7 +288,6 @@ def run_svm_cv(df_feat: pd.DataFrame) -> dict[tuple[str, str], np.ndarray]:
 def run_stats_and_plot(score_map: dict[tuple[str, str], np.ndarray]) -> None:
     print(f"\n[TAHAP 5] Uji Friedman & Wilcoxon (alpha = {ALPHA}) + Kurva F1 vs fs")
     rows, fpvals = [], {}
-    base_lbl = str(FS_BASE)
 
     def add_row(uji: str, kat: str, k1: str, k2: str, s1: np.ndarray, s2: np.ndarray, stat: float, p: float) -> None:
         sig = bool(p < ALPHA)
@@ -313,11 +302,11 @@ def run_stats_and_plot(score_map: dict[tuple[str, str], np.ndarray]) -> None:
         s_all = [score_map[(lvl, cara)] for lvl in FS_LEVELS]
         stat_f, p_f = map(float, stats.friedmanchisquare(*s_all))
         fpvals[cara] = p_f
-        add_row("Friedman", f"Antar 4 tingkat fs ({cara})", f"48k_{cara}", f"22.05k_16k_8k_{cara}", s_all[0], s_all[-1], stat_f, p_f)
+        add_row("Friedman", f"Antar 4 tingkat fs ({cara})", f"orig_{cara}", f"48k_22k_16k_{cara}", s_all[0], s_all[-1], stat_f, p_f)
 
     pairs = [
         *((f"with_aa vs no_aa @ {ft} Hz", f"{ft}_with_aa", f"{ft}_no_aa", score_map[(str(ft), "with_aa")], score_map[(str(ft), "no_aa")]) for ft in FS_TARGETS),
-        *((f"48k vs {ft} Hz ({c})", f"{base_lbl}_{c}", f"{ft}_{c}", score_map[(base_lbl, c)], score_map[(str(ft), c)]) for c in METHODS for ft in FS_TARGETS),
+        *((f"orig vs {ft} Hz ({c})", f"orig_{c}", f"{ft}_{c}", score_map[("orig", c)], score_map[(str(ft), c)]) for c in METHODS for ft in FS_TARGETS),
     ]
     for kat, k1, k2, a, b in pairs:
         if np.allclose(a - b, 0.0):
@@ -358,9 +347,9 @@ def run_stats_and_plot(score_map: dict[tuple[str, str], np.ndarray]) -> None:
     ax.set_ylim(max(0.0, min((m_aa - s_aa).min(), (m_no - s_no).min()) - 0.08), min(1.03, max((m_aa + s_aa).max(), (m_no + s_no).max()) + 0.08))
     ax.set_xlim(-0.35, len(FS_LEVELS) - 0.65)
     ax.set_xticks(x)
-    ax.set_xticklabels(["Baseline 48 kHz\n(Nyquist 24 kHz)", "22,05 kHz\n(Nyquist 11,025 kHz)", "16 kHz\n(Nyquist 8 kHz)", "8 kHz\n(Nyquist 4 kHz)"], fontsize=9.5)
+    ax.set_xticklabels(["Asli (orig)\n>= 96 kHz", "48 kHz\n(Nyquist 24 kHz)", "22,05 kHz\n(Nyquist 11,025 kHz)", "16 kHz\n(Nyquist 8 kHz)"], fontsize=9.5)
     ax.set(xlabel="Tingkat Frekuensi Sampling (fs)", ylabel="Macro F1-Score (5-Fold Stratified CV)")
-    ax.set_title("Pengaruh Frekuensi Sampling & Filter Anti-Aliasing (Baseline Seragam 48 kHz)\nterhadap Klasifikasi SVM 5 Spesies Orthoptera", fontsize=11.6, fontweight="bold", pad=10)
+    ax.set_title("Pengaruh Frekuensi Sampling & Filter Anti-Aliasing\nterhadap Klasifikasi SVM 5 Spesies Orthoptera", fontsize=12, fontweight="bold", pad=10)
     ax.grid(True, linestyle=":", alpha=0.55)
     ax.spines[["top", "right"]].set_visible(False)
     ax.legend(loc="lower left", frameon=True, framealpha=0.95, fontsize=9.2)
@@ -371,9 +360,9 @@ def run_stats_and_plot(score_map: dict[tuple[str, str], np.ndarray]) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Pipeline 4 fs (Baseline 48 kHz) x 2 cara + Fitur + SVM + Statistik")
-    parser.add_argument("--save-wav", action="store_true", help="Simpan WAV klip resampled (PCM_16) ke dataset_resampled/.")
-    parser.add_argument("--reuse-wav", action="store_true", help="(Diabaikan pada mode in-memory 48k, dipertahankan untuk kompatibilitas CLI).")
+    parser = argparse.ArgumentParser(description="Pipeline 4 fs x 2 cara + Fitur + SVM + Statistik")
+    parser.add_argument("--save-wav", action="store_true", help="Simpan WAV resampled (PCM_16) ke dataset_resampled/.")
+    parser.add_argument("--reuse-wav", action="store_true", help="Pakai ulang WAV yang sudah ada di dataset_resampled/.")
     args = parser.parse_args()
 
     t0 = time.time()
