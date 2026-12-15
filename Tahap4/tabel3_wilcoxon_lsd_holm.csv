@@ -1,4 +1,4 @@
-fs target;n pasangan;Median selisih LSD (dB);p (Holm);r
-48 kHz;780;0.519298;8.86927e-129;0.864454
-22,05 kHz;780;7.58482;5.54881e-129;0.865748
-16 kHz;780;5.49522;1.21968e-70;0.634853
+fs target;n pasangan;Median LSD with_aa (dB);Median LSD no_aa (dB);Median selisih LSD (dB);p (Holm);r
+22,05 kHz;1213;0.144947;6.97678;6.75224;9.31227e-200;0.866199
+16 kHz;1213;0.00689691;6.64155;6.63465;9.31227e-200;0.865847
+8 kHz;1213;4.89588;14.1751;9.26603;8.89814e-158;0.767665
